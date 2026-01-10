@@ -7,16 +7,21 @@ const int pioA0 = 4;
 const int pioBRdy = 12; // Z80 input
 const int pioBStb = 13;
 
-const int BUFFER_SIZE = 1024;
+const int BUFFER_SIZE = 700;
+const int STROBE_TIME = 50; // Only Guessed.
+const int SETUP_TIME = 1000; // Only Guessed. Can probably be reduced.
 int head;
 int tail;
 byte buffer[BUFFER_SIZE];
+
+// Requires SafeString library. Install via Library Manager.
+#include "BufferedOutput.h"
+createBufferedOutput(output, 80, DROP_UNTIL_EMPTY);
 
 void configureDataLinesForOutput() {
   for (int i = 0; i < 8; ++i)
     pinMode(pioA0 + i, OUTPUT);
 }
-
 
 void configureDataLinesForInput() {
   for (int i = 0; i < 8; ++i)
@@ -25,6 +30,7 @@ void configureDataLinesForInput() {
 
 void setup() {
   Serial.begin(9600);
+  output.connect(Serial);
   pinMode(pioARdy, INPUT);
   pinMode(pioBRdy, INPUT);
   pinMode(pioAStb, OUTPUT);
@@ -40,17 +46,17 @@ void setup() {
 
 void strobeDataToSend() {
   digitalWrite(pioBStb, LOW);
-  delay(1);
+  delayMicroseconds(STROBE_TIME);
   digitalWrite(pioBStb, HIGH);
-  delay(1);
+  delayMicroseconds(STROBE_TIME);
 }
 
 void strobeDataRead() {
   // TODO duplication
   digitalWrite(pioAStb, LOW);
-  delay(1);
+  delayMicroseconds(STROBE_TIME);
   digitalWrite(pioAStb, HIGH);
-  delay(1);
+  delayMicroseconds(STROBE_TIME);
 }
 
 void outputByte(byte bitValue) {
@@ -73,12 +79,16 @@ byte inputByte() {
 }
 
 bool bufferFull() {
-    // TODO implement
+  if (((head + 1) % BUFFER_SIZE) == tail) {
+    output.print("FULL!");
+    return true;
+  }
+  else
     return false;
 }
 
 bool bufferEmpty() {
-    return head == tail;
+  return head == tail;
 }
 
 void readSerialByte() {
@@ -90,7 +100,7 @@ void readSerialByte() {
 void writeByteToZ80() {
     byte b = buffer[tail];
     outputByte(b);
-    delay(1); // Must have a small setup time
+    delayMicroseconds(SETUP_TIME); // Must have a small setup time
     strobeDataToSend();
     tail = (tail + 1) % BUFFER_SIZE;
 }
@@ -102,12 +112,12 @@ bool isZ80Ready() {
 void readZ80Byte() {
     // Data from Z80 PIO only allowed on bus when ASTB is low
     digitalWrite(pioAStb, LOW);
-    delay(1);
+    delayMicroseconds(SETUP_TIME);
     byte b = inputByte();
-    delay(1); // TODO needed?
+    delayMicroseconds(SETUP_TIME); // TODO needed?
     digitalWrite(pioAStb, HIGH);
-    delay(1);
-    Serial.write(b);
+    delayMicroseconds(SETUP_TIME);
+    output.write(b);
 }
 
 bool z80DataAvailable() {
@@ -116,16 +126,21 @@ bool z80DataAvailable() {
 
 void loop() {
   static int i = 0;
+  output.nextByteOut();
+
+  // Only transfer one byte at the time to/from the Z80 to avoid blocking.
+  // The USB-serial input has a 64 byte import buffer that can overflow otherwise.
+  // The serial input we consume as much as possible as the z80 parallell connection has flow control.
 
   while (!bufferFull() && Serial.available()) {
-      readSerialByte();
+    readSerialByte();
   }
 
-  while (!bufferEmpty() && isZ80Ready()) {
+  if (!bufferEmpty() && isZ80Ready()) {
       writeByteToZ80();
   }
 
-  while (z80DataAvailable()) {
+  if (z80DataAvailable()) {
       readZ80Byte();
   }
 }
